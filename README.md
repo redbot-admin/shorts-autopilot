@@ -74,8 +74,17 @@ length (a built-in 12 s vs 20 s test), hook line, captions, layout and posting h
 about what it changed to `data/learn.json`, and the dashboard shows them. Details and limits (small samples lie):
 [docs/HOW-IT-LEARNS.md](docs/HOW-IT-LEARNS.md).
 
-The dashboard also has an **Analyst** section. It renders `web/site/analyst.json` when an `analyst.py` module is
-present (stats.py calls it at the marked hook point); without it the section says so.
+On top of that, **the analyst** (`analyst.py`, run by every `stats.py build`) works like a small analytics team:
+
+- reads every Short's views every few hours and, from YouTube Analytics, how much of it people watched;
+- says **why** in plain sentences, each tagged Measured, Pattern or Guess ("few views but watched well: YouTube
+  showed it to few people" is a different problem from "people left in the first seconds");
+- runs **real A/B tests** (`make.tests`): each new Short gets a random arm, for example the layout of a wide video
+  (shrunk over a blurred copy, a 4:5 crop, or a full-screen crop that follows the action) or the hook line on or
+  off; once every arm has 6 Shorts at 48 h it moves the mix toward the winner and keeps every arm at 15% or more;
+- shows the market (optional niche scan) and a "Needs you" list for changes you want to approve yourself.
+
+Its report is the Analyst card on each channel's dashboard page. How it decides: [docs/HOW-IT-LEARNS.md](docs/HOW-IT-LEARNS.md).
 
 ## Files
 
@@ -84,6 +93,7 @@ run.py            one entry point: python run.py <channel-key> <command>
 clipper.py        ingest, find (optional), make, learn, claims
 post.py           login, plan, upload with a schedule, thumbnails, sound check before upload
 stats.py          dashboard data for every channel, Analytics login, deploy
+analyst.py        the study: why each Short did what it did, A/B tests, the next mix
 common.py         paths, JSON, log, tools on PATH, sound checks
 channels/example  a channel folder to copy (config.json + inbox/)
 web/site          the dashboard (static HTML, JS, CSS)

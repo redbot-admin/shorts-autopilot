@@ -31,6 +31,7 @@ import datetime as dt
 import itertools
 import json
 import os
+import random
 import re
 import shutil
 import subprocess
@@ -485,14 +486,103 @@ def _caption_png(text, path):
     return img.size[1]
 
 
-def render(src, a, b, out, words=None, hook=None):
+FRAMES = {"zoom": (0.8, "horizontal zoomed 4:5, follows the action"),
+          "fill": (9 / 16, "horizontal full screen 9:16, follows the action")}
+
+
+def _gray_full(path, a, b, fps=4, w=192):
+    """Small grey frames of path[a:b], whole frame (no crop), as (frames (n, h, w) float32, source w, source h)."""
+    sw, sh, _, _ = _probe(path)
+    h = max(2, int(round(w * sh / max(1, sw) / 2) * 2))
+    raw = subprocess.run([FFMPEG, "-v", "error", "-ss", f"{a:.2f}", "-to", f"{b:.2f}", "-i", path, "-vf",
+                          f"fps={fps},scale={w}:{h},format=gray", "-f", "rawvideo", "-"], capture_output=True).stdout
+    n = len(raw) // (w * h)
+    fr = np.frombuffer(raw[:n * w * h], np.uint8).reshape(n, h, w).astype(np.float32) if n else np.zeros((0, h, w))
+    return fr, sw, sh
+
+
+def track_crop(src, a, b, ar, fps=4, pull=0.6):
+    """Where a crop of aspect `ar` (width/height, full source height) should sit, 4 times a second, so it follows
+    the action: the column centre of frame-to-frame change (minus the frame's median change, so a camera pan doesn't
+    count), pulled `pull` of the way from the centre, median-filtered and smoothed forwards and backwards (no lag).
+    Returns ([(t, x_left_px), ...], crop width px). Sources often keep the action centred, hence the pull to centre."""
+    fr, sw, sh = _gray_full(src, a, b, fps)
+    cw = min(sw, int(sh * ar) // 2 * 2)
+    half = cw / max(1, sw) / 2
+    if not len(fr) or half >= 0.5:
+        return [(0.0, (sw - cw) / 2)], cw
+    xs = [0.5]
+    for i in range(1, len(fr)):
+        d = np.abs(fr[i] - fr[i - 1])
+        d = np.maximum(d - np.median(d), 0)
+        col = d.sum(axis=0) ** 2
+        if col.sum() < 1e-3:
+            xs.append(xs[-1])
+            continue
+        c = float((col * (np.arange(fr.shape[2]) + 0.5)).sum() / col.sum() / fr.shape[2])
+        xs.append(0.5 + pull * (c - 0.5))
+    xs = np.array(xs)
+    pad = np.pad(xs, 2, mode="edge")
+    xs = np.array([np.median(pad[i:i + 5]) for i in range(len(xs))])
+    for _ in range(2):
+        for i in range(1, len(xs)):
+            xs[i] = xs[i - 1] + 0.2 * (xs[i] - xs[i - 1])
+        xs = xs[::-1]
+    xs = np.clip(xs, half, 1 - half)
+    return [(round(i / fps, 2), round(float((x - half) * sw), 1)) for i, x in enumerate(xs)], cw
+
+
+def x_expr(pts):
+    """ffmpeg expression for a piecewise-linear x(t) through pts [(t, x)], held flat after the last point."""
+    e = f"{pts[-1][1]:.1f}"
+    for (t0, x0), (t1, x1) in reversed(list(zip(pts, pts[1:]))):
+        e = f"if(lt(t,{t1:.2f}),{x0:.1f}+({x1 - x0:.1f})*(t-{t0:.2f})/{max(0.01, t1 - t0):.2f},{e})"
+    return e
+
+
+def pick_arm(lever, name):
+    """A/B test arm for one Short (config make.tests.<lever>.arms). Random, weighted by data/levers.json (written by
+    analyst.py from views at 48 h), seeded by the Short's name so a remake gets the same arm, and drawn separately per
+    test so two tests never move in lock-step. None when the test is off."""
+    t = (MC.get("tests") or {}).get(lever) or {}
+    arms = [x for x in (t.get("arms") or {}) if not x.startswith("_")]
+    if not t.get("enabled") or not arms:
+        return None
+    sh = ((load_json(p("data", "levers.json"), {}).get(lever) or {}).get("shares")) or {}
+    w = [max(0.0, float(sh[x])) if x in sh else 1.0 / len(arms) for x in arms]
+    if sum(w) <= 0:
+        w = [1.0] * len(arms)
+    r = random.Random(f"{name}:{lever}").random() * sum(w)
+    for x, wx in zip(arms, w):
+        r -= wx
+        if r < 0:
+            return x
+    return arms[-1]
+
+
+def render(src, a, b, out, words=None, hook=None, frame="blur"):
+    """frame (horizontal sources only): "blur" = whole picture over a blurred copy; "zoom"/"fill" = a 4:5 or 9:16
+    crop that follows the action (track_crop), zoom over the blurred copy, fill edge to edge."""
     w, h, fps, _ = _probe(src)
     fps = min(round(fps) or 30, MC.get("fps_max", 60))
     vertical = h >= w * 1.5
+    label = "vertical" if vertical else "horizontal over blur"
     if vertical:         # vertical: fill
         vf = f"scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1,fps={fps}"
         fc = f"[0:v]{vf}[v0]"
         cap_y = int(H * 0.66)
+        band = H
+    elif frame in FRAMES:  # horizontal, cropped to follow the action
+        ar, label = FRAMES[frame]
+        pts, cw = track_crop(src, a, b, ar)
+        band = min(H, int(round(W * h / max(1, cw) / 2) * 2))
+        crop = f"crop={cw}:{h // 2 * 2}:'{x_expr(pts)}':0"
+        if band >= H:
+            fc = f"[0:v]{crop},scale={W}:{H},setsar=1,fps={fps}[v0]"
+        else:
+            fc = (f"[0:v]split[a][b];[a]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},boxblur=30:2,"
+                  f"eq=brightness=-0.12[bg];[b]{crop},scale={W}:{band}[fg];[bg][fg]overlay=0:(H-h)/2,setsar=1,fps={fps}[v0]")
+        cap_y = min(int(H * 0.80), (H + band) // 2 + 70)
     else:                # horizontal/square: full width over a blurred copy
         fc = (f"[0:v]split[a][b];[a]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},boxblur=30:2,"
               f"eq=brightness=-0.12[bg];[b]scale={W}:-2[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1,fps={fps}[v0]")
@@ -503,7 +593,7 @@ def render(src, a, b, out, words=None, hook=None):
         os.makedirs(p("data", "cap-tmp"), exist_ok=True)
         hp = p("data", "cap-tmp", "hook.png")
         hh = _hook_png(hook, hp)
-        top = 250 if vertical else max(230, (H - int(W * h / max(1, w))) // 2 - 60 - hh)
+        top = 250 if vertical else max(230, (H - band) // 2 - 60 - hh)
         inputs += ["-loop", "1", "-i", hp]
         fc += f";[v0][1:v]overlay=0:{top}:shortest=1[vh]"
         last = "vh"
@@ -522,7 +612,7 @@ def render(src, a, b, out, words=None, hook=None):
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode:
         raise RuntimeError(r.stderr.strip()[-300:])
-    return "vertical" if vertical else "horizontal over blur"
+    return label
 
 
 def verify(path):
@@ -590,11 +680,17 @@ def cmd_make(max_n=10):
             a, b = snap_to_sentences(src, a, b, dur)
             a, b, loop_diff = loop_snap(src, a, b, dur)
             words, cap_note = transcribe(src, a, b)
-            hook = hook_text(source_title(r["title"], r.get("channel") or "")) if (MC.get("hook") or {}).get("enabled") else None
-            layout = render(src, a, b, out, words, hook)
+            hook_arm, frame = pick_arm("hook", name), pick_arm("layout", name)
+            hook = (hook_text(source_title(r["title"], r.get("channel") or ""))
+                    if (MC.get("hook") or {}).get("enabled") and hook_arm != "off" else None)
+            layout = render(src, a, b, out, words, hook, frame or "blur")
+            # a test arm counts only when the Short really got it (no hook text possible, or a vertical source that
+            # is never cropped, leaves that Short out of that test)
+            tests = {k: v for k, v in (("hook", hook_arm if (hook_arm == "off" or hook) else None),
+                                       ("layout", frame if not layout.startswith("vertical") else None)) if v}
             probs = verify(out)
         except Exception as ex:
-            probs, layout, words, cap_note, hook, loop_diff = [f"render error: {ex}"], None, [], "", None, None
+            probs, layout, words, cap_note, hook, loop_diff, tests = [f"render error: {ex}"], None, [], "", None, None, {}
         if probs:
             log(f"{LABEL} make: {r['id']} failed: {'; '.join(probs)}")
             if os.path.exists(out):
@@ -614,7 +710,7 @@ def cmd_make(max_n=10):
              "credit": None if own else {"channel": r.get("channel"), "url": r.get("url"), "title": r["title"]},
              "start_s": a, "end_s": b, "peak_s": peak, "seconds": round(b - a, 2), "layout": layout,
              "captions": {"words": len(words), "note": cap_note, "text": " ".join(x[2] for x in words)[:600]},
-             "hook": hook, "length_arm": arm, "loop_diff": loop_diff, "title": _title_for(r),
+             "hook": hook, "length_arm": arm, "loop_diff": loop_diff, "tests": tests, "title": _title_for(r),
              "check": "1080x1920, under 60 s, has sound that isn't silent; cut around the loudest sustained moment"}
         save_json(p("data", "manifests", name + ".json"), m)
         seen[r["id"]]["status"] = "used"
@@ -917,8 +1013,10 @@ def cmd_remake(name):
     tmp = out + ".new.mp4"
     words, cap_note = transcribe(src, m["start_s"], m["end_s"])
     cr = m.get("credit") or {}
-    m["hook"] = hook_text(source_title(m.get("source", ""), cr.get("channel") or "")) if (MC.get("hook") or {}).get("enabled") else None
-    m["layout"] = render(src, m["start_s"], m["end_s"], tmp, words, m["hook"])
+    t = m.get("tests") or {}
+    m["hook"] = (hook_text(source_title(m.get("source", ""), cr.get("channel") or ""))
+                 if (MC.get("hook") or {}).get("enabled") and t.get("hook") != "off" else None)
+    m["layout"] = render(src, m["start_s"], m["end_s"], tmp, words, m["hook"], t.get("layout") or "blur")
     probs = verify(tmp)
     if probs:
         os.remove(tmp)

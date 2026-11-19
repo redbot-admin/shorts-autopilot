@@ -59,6 +59,23 @@
    "arms": {"short": 12, "standard": 20},
    "_note": "Half the Shorts are cut to 12 s, half to 20 s; the daily study shifts the mix toward the winner once 5 of each are 48 h old."
   },
+  "tests": {
+   "_note": "A/B tests. Each new Short gets one random arm per test (clipper.pick_arm, drawn separately per test, same arm on a remake). analyst.py scores views 48 h after going public and moves the arm shares in data/levers.json; every arm keeps at least 15%.",
+   "layout": {
+    "enabled": true,
+    "arms": {
+     "blur": "whole wide picture over a blurred copy (fills about a third of the screen)",
+     "zoom": "4:5 crop that follows the action (picture about twice as big)",
+     "fill": "9:16 crop that follows the action, full screen"
+    },
+    "_note": "Horizontal sources only. Vertical sources always fill the screen and stay out of this test."
+   },
+   "hook": {
+    "enabled": false,
+    "arms": {"on": "title box at the top", "off": "no box"},
+    "_note": "Only matters when make.hook.enabled is true."
+   }
+  },
   "loop": {"enabled": false, "search_s": 3.0}
  },
  "post": {
@@ -83,5 +100,11 @@
   "thumb_wait_minutes": 20,
   "keep_posted_video_hours": 48,
   "min_mean_volume_db": -50
+ },
+ "analyst": {
+  "_note": "analyst.py: the study that runs with every dashboard build. proposals = lines shown under 'Needs you' (changes you want to approve yourself). market = keys of an optional data/trends/niche_scan.json. skip = true leaves this channel out (for example long videos, not Shorts).",
+  "proposals": [],
+  "market": [],
+  "skip": false
  }
 }
