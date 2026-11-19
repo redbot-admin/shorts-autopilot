@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Filled in by scripts/install_launchd.sh stats. Rebuilds (and deploys) the dashboard every 3 hours. -->
+<plist version="1.0">
+<dict>
+ <key>Label</key><string>local.shorts-autopilot.stats</string>
+ <key>ProgramArguments</key><array>
+  <string>__REPO__/.venv/bin/python</string>
+  <string>__REPO__/stats.py</string>
+  <string>daily</string>
+ </array>
+ <key>EnvironmentVariables</key><dict>
+  <key>LANG</key><string>en_US.UTF-8</string>
+  <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+ </dict>
+ <key>WorkingDirectory</key><string>__REPO__</string>
+ <key>StartInterval</key><integer>10800</integer>
+ <key>StandardOutPath</key><string>__REPO__/logs/stats.out</string>
+ <key>StandardErrorPath</key><string>__REPO__/logs/stats.err</string>
+</dict>
+</plist>

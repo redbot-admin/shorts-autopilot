@@ -1,0 +1,4 @@
+# Linux (or any machine with cron). `crontab -e`, then paste and edit the path and channel key.
+# Each channel's daily job twice a day, the dashboard every 3 hours.
+15 6,16 * * *  cd /path/to/shorts-autopilot && .venv/bin/python run.py my-channel daily >> channels/my-channel/logs/daily.out 2>&1
+0 */3 * * *    cd /path/to/shorts-autopilot && .venv/bin/python stats.py daily >> logs/stats.out 2>&1

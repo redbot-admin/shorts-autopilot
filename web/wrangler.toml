@@ -1,0 +1,5 @@
+# Cloudflare Pages project for the dashboard. Replace the name with your own project's name
+# (docs/SETUP.md, dashboard step). stats.py deploys web/site with: wrangler pages deploy site --project-name <name>
+name = "your-dashboard-project"
+pages_build_output_dir = "site"
+compatibility_date = "2025-06-01"
