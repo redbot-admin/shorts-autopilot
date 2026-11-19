@@ -36,8 +36,9 @@ On a Mac, keep it plugged in and set it not to sleep during the run times.
 
 ## 6. One quota for all channels
 
-All channels share one Google Cloud project's daily API quota, and uploads use most of it. Adding channels means
-fewer uploads per channel per day before `quotaExceeded`.
+All channels share one Google Cloud project's daily API quota. Uploads (`videos.insert`) have their own bucket of
+about 100 calls a day per project (developers.google.com/youtube/v3/determine_quota_cost, checked 2026-11-14), so
+adding channels means fewer uploads per channel per day before `quotaExceeded`.
 
 ## 7. Never delete and re-post
 
