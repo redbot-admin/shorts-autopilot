@@ -1,0 +1,39 @@
+# secrets and logins: never commit
+secrets/
+**/secrets/
+*.pkl
+client_secret*.json
+token*
+.env
+.env.*
+
+# per-channel working data
+data/
+**/data/
+library/
+**/library/
+**/inbox/*
+!**/inbox/.gitkeep
+ready/
+**/ready/
+posted/
+**/posted/
+review/
+**/review/
+logs/
+**/logs/
+
+# your channel list (the example stays)
+channels.json
+
+# dashboard data written by stats.py (the page code stays)
+web/site/*.json
+web/.wrangler/
+
+# python and tools
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.DS_Store
+node_modules/

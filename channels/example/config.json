@@ -1,0 +1,87 @@
+{
+ "_note": "One channel = one folder under channels/. Copy this folder to channels/<your-key>/ and edit. Keys starting with _ are comments. Run: python run.py <your-key> status",
+ "channel_name": "My Channel",
+ "inbox": {
+  "enabled": true,
+  "min_duration_s": 5,
+  "_note": "Your own footage: drop video files into channels/<key>/inbox/. Each becomes a source of kind 'own'. Optional title: a .txt file with the same name (first line). Nothing in inbox/ is ever moved or deleted."
+ },
+ "find": {
+  "enabled": false,
+  "_warning": "OFF by default. Downloading and re-posting other people's videos breaks YouTube's terms of service, gets Content ID claims and region blocks, and since 2026-10-01 YouTube gives less Shorts-feed reach to channels that mostly re-upload other creators' videos. Read docs/YOUTUBE-RULES.md before turning this on.",
+  "types": {
+   "kind_a": ["search words for kind a"],
+   "kind_b": ["search words for kind b"]
+  },
+  "type_notes": {"kind_a": "what kind a is", "kind_b": "what kind b is"},
+  "title_must_match": "(?i).",
+  "title_exclude": "(?i)tutorial|how to|podcast|interview|\\blive\\b|stream|reaction|compilation",
+  "channel_exclude": "(?i)\\bofficial\\b|\\bnews\\b",
+  "results_per_query": 20,
+  "max_downloads_per_run": 6,
+  "max_file_mb": 600,
+  "min_free_gb": 25,
+  "min_duration_s": 60,
+  "max_duration_s": 1200,
+  "min_height_vertical": 1280,
+  "min_height_horizontal": 1080,
+  "max_channel_followers": 3000000,
+  "learn_word": "",
+  "_followers_note": "Sources from very big channels are skipped (big creators usually have Content ID). Any channel that gets one of your uploads blocked is skipped for good (data/claimed_channels.json)."
+ },
+ "make": {
+  "per_run": 10,
+  "clip_target_s": 20,
+  "before_peak_s": 13,
+  "after_peak_s": 7,
+  "whole_if_under_s": 45,
+  "max_s": 58,
+  "fps_max": 60,
+  "loudnorm": "loudnorm=I=-14:TP=-1.5:LRA=11",
+  "min_mean_volume_db": -50,
+  "prefix": "SH",
+  "font": null,
+  "_font_note": "null = Arial Black on a Mac, DejaVu Sans Bold on Linux. Or a path to any .ttf.",
+  "captions": {
+   "enabled": false,
+   "languages": ["en"],
+   "min_words": 4,
+   "min_confidence": 0.55,
+   "model": "~/whisper-models/ggml-large-v3-turbo.bin",
+   "_note": "Optional. Needs whisper.cpp (whisper-cli) and a model file (docs/SETUP.md). Skipped cleanly when either is missing."
+  },
+  "hook": {
+   "enabled": false,
+   "_note": "A white box at the top with text taken only from the source's own title (or your inbox .txt). Nothing is reworded; no hook when it can't be shortened."
+  },
+  "length_test": {
+   "enabled": true,
+   "arms": {"short": 12, "standard": 20},
+   "_note": "Half the Shorts are cut to 12 s, half to 20 s; the daily study shifts the mix toward the winner once 5 of each are 48 h old."
+  },
+  "loop": {"enabled": false, "search_s": 3.0}
+ },
+ "post": {
+  "enabled": false,
+  "_note": "Turn on after `python run.py <key> login` and a dry run with `python run.py <key> plan`.",
+  "channel_id": "",
+  "channel_handle": "",
+  "per_day": 2,
+  "times": ["12:00", "19:00"],
+  "horizon_hours": 120,
+  "_horizon_note": "How far ahead Shorts are scheduled. 120 h = 5 days. Shorter means what the daily study learns reaches viewers sooner; longer gives a cushion if the computer is off or offline.",
+  "lead_minutes": 60,
+  "title_rule": "source",
+  "titles_from_manifest": true,
+  "titles": [],
+  "_titles_note": "title_rule 'source': each Short's title is its source's own title (your inbox .txt or file name). Or set titles_from_manifest false and write your own list in titles (rotates).",
+  "description": "",
+  "tags": [],
+  "category_id": "22",
+  "credit_line": true,
+  "thumbnails": true,
+  "thumb_wait_minutes": 20,
+  "keep_posted_video_hours": 48,
+  "min_mean_volume_db": -50
+ }
+}

@@ -1,0 +1,11 @@
+{
+ "_note": "Copy to channels.json. One entry per channel folder under channels/. The dashboard shows them in this order. color is optional.",
+ "channels": [
+  {"key": "example", "name": "My Channel", "color": "#2f6fdf"}
+ ],
+ "dashboard": {
+  "pages_project": "your-dashboard-project",
+  "deploy": false,
+  "_note": "deploy true makes `python stats.py daily` publish web/site to this Cloudflare Pages project. Set the DASH_PASSWORD and DASH_SECRET secrets first (docs/SETUP.md)."
+ }
+}
