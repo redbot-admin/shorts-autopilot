@@ -59,6 +59,9 @@
    "arms": {"short": 12, "standard": 20},
    "_note": "Half the Shorts are cut to 12 s, half to 20 s; the daily study shifts the mix toward the winner once 5 of each are 48 h old."
   },
+  "frame": "blur",
+  "stack": {},
+  "_frame_note": "Default layout for wide sources when no layout test is on: blur, zoom, fill, or stack. stack = streamer clips: facecam on top, gameplay below; give each source kind its facecam box in source pixels, e.g. \"stack\": {\"kind_a\": [0, 462, 386, 236]} ([x, y, width, height], read off one frame).",
   "tests": {
    "_note": "A/B tests. Each new Short gets one random arm per test (clipper.pick_arm, drawn separately per test, same arm on a remake). analyst.py scores views 48 h after going public and moves the arm shares in data/levers.json; every arm keeps at least 15%.",
    "layout": {

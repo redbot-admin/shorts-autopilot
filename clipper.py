@@ -560,9 +560,10 @@ def pick_arm(lever, name):
     return arms[-1]
 
 
-def render(src, a, b, out, words=None, hook=None, frame="blur"):
+def render(src, a, b, out, words=None, hook=None, frame="blur", cam=None):
     """frame (horizontal sources only): "blur" = whole picture over a blurred copy; "zoom"/"fill" = a 4:5 or 9:16
-    crop that follows the action (track_crop), zoom over the blurred copy, fill edge to edge."""
+    crop that follows the action (track_crop), zoom over the blurred copy, fill edge to edge; "stack" = a streamer's
+    facecam box cam [x, y, w, h] (source pixels) full width on top, the middle of the gameplay below it."""
     w, h, fps, _ = _probe(src)
     fps = min(round(fps) or 30, MC.get("fps_max", 60))
     vertical = h >= w * 1.5
@@ -572,6 +573,15 @@ def render(src, a, b, out, words=None, hook=None, frame="blur"):
         fc = f"[0:v]{vf}[v0]"
         cap_y = int(H * 0.66)
         band = H
+    elif frame == "stack" and cam:  # streamer clip: facecam on top, gameplay below
+        cx, cy, cwid, chei = (int(v) for v in cam)
+        camh = int(round(W * chei / max(1, cwid) / 2) * 2)
+        gh = H - camh
+        gw = min(w, int(h * W / gh) // 2 * 2)
+        fc = (f"[0:v]split[c][g];[c]crop={cwid}:{chei}:{cx}:{cy},scale={W}:{camh}[cam];"
+              f"[g]crop={gw}:{h // 2 * 2}:{(w - gw) // 2}:0,scale={W}:{gh}[game];[cam][game]vstack,setsar=1,fps={fps}[v0]")
+        label, band = "stack: facecam on top, gameplay below", H
+        cap_y = int(H * 0.70)
     elif frame in FRAMES:  # horizontal, cropped to follow the action
         ar, label = FRAMES[frame]
         pts, cw = track_crop(src, a, b, ar)
@@ -680,10 +690,11 @@ def cmd_make(max_n=10):
             a, b = snap_to_sentences(src, a, b, dur)
             a, b, loop_diff = loop_snap(src, a, b, dur)
             words, cap_note = transcribe(src, a, b)
-            hook_arm, frame = pick_arm("hook", name), pick_arm("layout", name)
+            hook_arm, frame = pick_arm("hook", name), pick_arm("layout", name) or MC.get("frame")
+            cam = (MC.get("stack") or {}).get(r["type"])
             hook = (hook_text(source_title(r["title"], r.get("channel") or ""))
                     if (MC.get("hook") or {}).get("enabled") and hook_arm != "off" else None)
-            layout = render(src, a, b, out, words, hook, frame or "blur")
+            layout = render(src, a, b, out, words, hook, frame or "blur", cam)
             # a test arm counts only when the Short really got it (no hook text possible, or a vertical source that
             # is never cropped, leaves that Short out of that test)
             tests = {k: v for k, v in (("hook", hook_arm if (hook_arm == "off" or hook) else None),
@@ -711,6 +722,7 @@ def cmd_make(max_n=10):
              "start_s": a, "end_s": b, "peak_s": peak, "seconds": round(b - a, 2), "layout": layout,
              "captions": {"words": len(words), "note": cap_note, "text": " ".join(x[2] for x in words)[:600]},
              "hook": hook, "length_arm": arm, "loop_diff": loop_diff, "tests": tests, "title": _title_for(r),
+             "frame": frame, "cam": cam,
              "check": "1080x1920, under 60 s, has sound that isn't silent; cut around the loudest sustained moment"}
         save_json(p("data", "manifests", name + ".json"), m)
         seen[r["id"]]["status"] = "used"
@@ -1016,7 +1028,8 @@ def cmd_remake(name):
     t = m.get("tests") or {}
     m["hook"] = (hook_text(source_title(m.get("source", ""), cr.get("channel") or ""))
                  if (MC.get("hook") or {}).get("enabled") and t.get("hook") != "off" else None)
-    m["layout"] = render(src, m["start_s"], m["end_s"], tmp, words, m["hook"], t.get("layout") or "blur")
+    m["layout"] = render(src, m["start_s"], m["end_s"], tmp, words, m["hook"], t.get("layout") or m.get("frame") or "blur",
+                         m.get("cam"))
     probs = verify(tmp)
     if probs:
         os.remove(tmp)
