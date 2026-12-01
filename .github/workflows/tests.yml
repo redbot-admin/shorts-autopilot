@@ -24,7 +24,11 @@ jobs:
         run: python -m pytest -q tests/
       - name: dashboard JavaScript parses
         run: node --check web/site/app.js
+      # Scan the whole history with the gitleaks CLI. gitleaks-action@v2 scans the push's
+      # before..after range and fails with "unknown revision" when the before commit no longer exists.
       - name: no secrets
-        uses: gitleaks/gitleaks-action@v2
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_VERSION: "8.28.0"
+        run: |
+          curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" | tar xz -C /tmp gitleaks
+          /tmp/gitleaks git . --redact --no-banner
