@@ -23,14 +23,16 @@ Google app: one Google Cloud project for all channels (secrets/client_secret.jso
 channel's own secrets/), one login per channel (channels/<key>/secrets/yt_token.pkl). See docs/SETUP.md.
 """
 import datetime as dt
+import fcntl
 import os
 import pickle
 import shutil
 import sys
+import threading
 import time
 
 import common
-from common import CFG, REPO, load_json, log, p, save_json
+from common import CFG, REPO, load_json, log, p, recover_json, save_json
 
 SCOPES = ["https://www.googleapis.com/auth/youtube.upload",
           "https://www.googleapis.com/auth/youtube.force-ssl"]  # force-ssl: read status, set thumbnails, unschedule blocked uploads
@@ -207,11 +209,71 @@ def _title_desc(i, m, slot=None):
 
 def _plan(now):
     ledger = load_json(LEDGER, [])
-    taken = {e["slot"] for e in ledger}
+    taken = {e["slot"] for e in ledger if e.get("slot")}
+    names = {e["name"] for e in ledger if e.get("name")}
     slots = [s for s in _slots(now) if s.isoformat(timespec="minutes") not in taken]
-    queue = _queue()
+    queue = [(n, m) for (n, m) in _queue() if n not in names]
     start = len(ledger)
     return [(slot, n, m, *_title_desc(start + i, m, slot)) for i, (slot, (n, m)) in enumerate(zip(slots, queue))]
+
+
+# One post run at a time. The mutex covers two threads in this process; the flock covers two processes.
+_POST_MUTEX = threading.Lock()
+_POST_LOCK_FH = None
+_POST_LOCK_OWNER = None
+
+
+def begin_post(owner="run"):
+    """Take the post lock. False when another run holds it, so that run does not upload."""
+    global _POST_LOCK_FH, _POST_LOCK_OWNER
+    if not _POST_MUTEX.acquire(blocking=False):
+        return False
+    try:
+        os.makedirs(p("data"), exist_ok=True)
+        fh = open(p("data", "post.lock"), "a+")
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        _POST_LOCK_FH = fh
+        _POST_LOCK_OWNER = owner
+        recover_json(LEDGER)
+        return True
+    except Exception:
+        _POST_MUTEX.release()
+        raise
+
+
+def end_post(owner="run"):
+    """Release the post lock if this owner holds it."""
+    global _POST_LOCK_FH, _POST_LOCK_OWNER
+    if _POST_LOCK_OWNER != owner:
+        return
+    _POST_LOCK_OWNER = None
+    fh = _POST_LOCK_FH
+    _POST_LOCK_FH = None
+    if fh is not None:
+        try:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+        finally:
+            fh.close()
+    _POST_MUTEX.release()
+
+
+def release_post_lock():
+    """Drop the post lock after a crashed run, whoever holds it."""
+    owner = _POST_LOCK_OWNER
+    if owner is not None:
+        end_post(owner)
+
+
+def _park(entry):
+    """Move a recorded Short's files from ready/ to posted/<date>/. Missing files are already parked."""
+    day = p("posted", entry["slot"][:10])
+    os.makedirs(day, exist_ok=True)
+    name = entry["name"]
+    for ext in (".mp4", ".jpg", ".txt", "_thumb.jpg"):
+        src = p("ready", name + ext)
+        if os.path.exists(src):
+            shutil.move(src, os.path.join(day, name + ext))
+    return os.path.join(day, name + "_thumb.jpg")
 
 
 def cmd_plan():
@@ -285,7 +347,6 @@ def _upload(yt, path, title, desc, publish_at):
 
 def cmd_run():
     """Returns the number uploaded. Raises only on login problems, so the daily job can report them."""
-    from googleapiclient.errors import HttpError
     if not PC.get("enabled"):
         log("post: off (config post.enabled false)")
         return 0
@@ -300,18 +361,35 @@ def cmd_run():
         log(f"post: login is for {ch}, not the {NAME} channel {PC.get('channel_handle', want)}. Not posting.")
         common.notify(f"{NAME} posting stopped: the saved login is for another channel")
         return 0
+    if not begin_post("run"):
+        log("post: another post is already running. This one uploads nothing; the next run continues.")
+        return 0
+    try:
+        return _cmd_run_locked(yt, ch)
+    finally:
+        end_post("run")
+
+
+def _cmd_run_locked(yt, ch):
+    """Upload while the post lock is held. The ledger row is saved before the file moves, so a crash
+    after YouTube accepts the upload does not send it again and does not give the slot to another Short."""
+    from googleapiclient.errors import HttpError
     try:
         cmd_thumbs(0)
     except Exception as ex:
         log(f"post: thumbnail retry failed: {ex!r}"[:300])
     now = dt.datetime.now().astimezone()
     ledger = load_json(LEDGER, [])
+    for e in ledger:
+        if e.get("video_id"):
+            _park(e)
     done = 0
     for slot, n, m, title, desc, var in _plan(now):
         path = p("ready", n + ".mp4")
-        why = sound_problem(path)
+        why = sound_problem(path) if os.path.exists(path) else "file is no longer in ready/"
         if why:
-            _to_review(n, why)
+            if os.path.exists(path):
+                _to_review(n, why)
             continue
         try:
             vid = _upload(yt, path, title, desc, slot)
@@ -328,14 +406,19 @@ def cmd_run():
         except Exception as ex:
             log(f"post: upload of {n} failed (network?), stopping for today: {ex!r}"[:400])
             break
-        day = p("posted", f"{slot:%Y-%m-%d}")
-        os.makedirs(day, exist_ok=True)
-        for ext in (".mp4", ".jpg", ".txt", "_thumb.jpg"):
-            if os.path.exists(p("ready", n + ext)):
-                shutil.move(p("ready", n + ext), os.path.join(day, n + ext))
-        ledger.append({"name": n, "video_id": vid, "slot": slot.isoformat(timespec="minutes"), "title": title, "variant": var,
-                       "thumb_path": os.path.join(day, n + "_thumb.jpg"),
-                       "channel": ch["id"], "uploaded": dt.datetime.now().isoformat(timespec="seconds")})
+        slot_iso = slot.isoformat(timespec="minutes")
+        ledger = load_json(LEDGER, [])
+        if any(e.get("name") == n or e.get("slot") == slot_iso for e in ledger):
+            for e in ledger:
+                if e.get("video_id"):
+                    _park(e)
+            continue
+        entry = {"name": n, "video_id": vid, "slot": slot_iso, "title": title, "variant": var,
+                 "thumb_path": p("posted", slot_iso[:10], n + "_thumb.jpg"),
+                 "channel": ch["id"], "uploaded": dt.datetime.now().isoformat(timespec="seconds")}
+        ledger.append(entry)
+        save_json(LEDGER, ledger)   # record the id before moving the file
+        entry["thumb_path"] = _park(entry)
         save_json(LEDGER, ledger)
         log(f"post: {n} uploaded as https://youtu.be/{vid}, goes public {slot:%a %b %d %H:%M}")
         done += 1

@@ -101,9 +101,14 @@ def cmd_ingest():
             elif info["dur"] < IC.get("min_duration_s", 5):
                 seen[sid] = dict(rec, status="skipped", reason=f"only {info['dur']:.1f}s long")
             else:
-                seen[sid] = dict(rec, status="downloaded", width=info["w"], height=info["h"], duration=info["dur"])
-                n += 1
-                log(f"{LABEL} ingest: {fn} ({info['w']}x{info['h']}, {info['dur']:.0f}s) as '{rec['title'][:60]}'")
+                floor = MC.get("min_mean_volume_db", -50)
+                mv = common.mean_volume_db(path)
+                if mv is not None and mv < floor:
+                    seen[sid] = dict(rec, status="skipped", reason=f"audio is silent (mean volume {mv:.0f} dB)")
+                else:
+                    seen[sid] = dict(rec, status="downloaded", width=info["w"], height=info["h"], duration=info["dur"])
+                    n += 1
+                    log(f"{LABEL} ingest: {fn} ({info['w']}x{info['h']}, {info['dur']:.0f}s) as '{rec['title'][:60]}'")
     save_json(SEEN, seen)
     return n
 
@@ -642,13 +647,35 @@ def verify(path):
     return probs
 
 
+def _name_taken(name):
+    """True when this Short name already has a file or a reservation."""
+    for d in ("ready", "data/manifests", "review"):
+        base = p(*d.split("/"))
+        if not os.path.isdir(base):
+            continue
+        for fn in os.listdir(base):
+            if fn.startswith(name + ".") or fn.startswith("." + name + "."):
+                return True
+    return False
+
+
 def next_name():
+    """Next Short name for today. The reservation file is created with O_EXCL, so two makes cannot take the same one."""
     day = dt.date.today().isoformat()
     pre = MC.get("prefix", "CL")
-    have = [f for d in ("ready", "data/manifests", "review") if os.path.isdir(p(*d.split("/")))
-            for f in os.listdir(p(*d.split("/"))) if f.startswith(f"{pre}_{day}_")]
-    nums = [int(m.group(1)) for f in have for m in [re.match(rf"{pre}_{day}_(\d+)", f)] if m]
-    return f"{pre}_{day}_{max(nums, default=0) + 1:02d}"
+    os.makedirs(p("ready"), exist_ok=True)
+    for n in range(1, 1000):
+        name = f"{pre}_{day}_{n:02d}"
+        if _name_taken(name):
+            continue
+        flag = p("ready", "." + name + ".lock")
+        try:
+            fd = os.open(flag, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+        except FileExistsError:
+            continue
+        os.close(fd)
+        return name
+    raise RuntimeError(f"no free Short name on {day}")
 
 
 def _title_for(r):
@@ -948,9 +975,17 @@ def cmd_learn(min_scored=10, k_prior=5):
 def claim_check(min_blocked=1):
     """Look at every upload that is not public yet; if YouTube blocks it in any country (Content ID), take it off
     the schedule (private, no publish time; NOTHING is deleted) and remember the source channel so the finder skips
-    it from then on."""
+    it from then on. A video id already in blocked.json is not sent to YouTube again."""
     import post
+    common.recover_json(post.LEDGER)
+    blocked_path = p("data", "blocked.json")
+    common.recover_json(blocked_path)
     led = load_json(post.LEDGER, [])
+    blocked = load_json(blocked_path, [])
+    already = {e.get("video_id") for e in blocked if e.get("video_id")}
+    if any(e.get("video_id") in already for e in led):
+        led = [e for e in led if e.get("video_id") not in already]
+        save_json(post.LEDGER, led)
     now = dt.datetime.now().astimezone()
     up = [e for e in led if e.get("video_id") and not e.get("blocked")
           and dt.datetime.fromisoformat(e["slot"]) > now]
@@ -984,12 +1019,16 @@ def claim_check(min_blocked=1):
             log(f"{LABEL} claims: {e['name']} https://youtu.be/{e['video_id']} blocked in {nb} countries "
                 f"({ch or 'own footage'}); unscheduled and kept private, nothing deleted")
             n += 1
-    if n:   # blocked Shorts leave the posting record (freeing their slot) and go to data/blocked.json
-        blocked = load_json(p("data", "blocked.json"), [])
-        blocked += [e for e in led if e.get("blocked")]
-        save_json(p("data", "blocked.json"), blocked)
-        save_json(post.LEDGER, [e for e in led if not e.get("blocked")])
+    if n:   # one blocked.json row per video id; the ledger drop is last so a crash cannot duplicate the row
+        fresh = load_json(blocked_path, [])
+        have = {e.get("video_id") for e in fresh if e.get("video_id")}
+        for e in led:
+            if e.get("blocked") and e.get("video_id") not in have:
+                fresh.append(e)
+                have.add(e["video_id"])
+        save_json(blocked_path, fresh)
         save_json(p("data", "claimed_channels.json"), claimed)
+        save_json(post.LEDGER, [e for e in led if not e.get("blocked")])
     return n
 
 

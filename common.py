@@ -37,12 +37,30 @@ def load_json(path, default):
 
 
 def save_json(path, obj):
-    """Write atomically (temp file + rename), so a crash never leaves half a JSON file."""
+    """Write atomically (temp file + rename), so a crash never leaves half a JSON file.
+    The temp file is flushed to disk before the rename. If the process dies after that and
+    before the rename, recover_json() puts the complete temp file in place."""
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     tmp = path + ".tmp"
     with open(tmp, "w") as f:
         json.dump(obj, f, indent=1)
+        f.flush()
+        os.fsync(f.fileno())
     os.replace(tmp, path)
+
+
+def recover_json(path):
+    """Adopt a complete temp file left by a crash in save_json. A half-written temp is left alone."""
+    tmp = path + ".tmp"
+    if not os.path.exists(tmp):
+        return False
+    try:
+        with open(tmp) as f:
+            json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return False
+    os.replace(tmp, path)
+    return True
 
 
 def log(msg):
