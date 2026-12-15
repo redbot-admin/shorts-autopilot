@@ -23,17 +23,13 @@ Thresholds come from the code and the docs already in the repo (`analyst.FLOOR`,
 
 Sound and shape, ingest skip and re-run, inbox bytes, atomic JSON replace, private uploads with `publishAt`, unique slots on one job, quota stop, upload retry bound, claims privacy and "no delete", local prune, learn floor, arm replay, dashboard cookie, no YouTube `delete` call in the tree, finder off in `channels/example/config.json`, secrets not tracked.
 
-## Measured gaps (KNOWN)
+## What the checks lock in
 
-These are reproduced by `python -m checks` against the current code. They are not fixed here.
-
-- Ingest marks a silent audio track as downloaded (`clipper.py` `cmd_ingest`). A missing audio stream is skipped. `verify` and `sound_problem` still refuse the silent track before upload.
-- A crash after YouTube accepts an upload and before `posted.json` is saved inserts a second video on the next post (`post.py` `cmd_run`).
-- A crash after the file moves into `posted/` and before that save leaves the video id unrecorded, and the next post gives the slot to a different Short.
-- A crash after `blocked.json` is saved and before the ledger rewrite appends a second blocked record and unschedules the video again (`clipper.py` `claim_check`). Nothing on YouTube is deleted.
-- 36 of 70 interleavings of two post jobs fill one slot twice. One job at a time does not.
-- Two `make` calls that both call `next_name` before either writes a file pick the same output name.
+- Ingest skips a silent audio track using `make.min_mean_volume_db`, the same floor as `verify` and `sound_problem`.
+- `cmd_run` holds a lock for the whole upload, writes the video id to `posted.json` before moving the file, and adopts a complete temp file if a crash lands between the flush and the rename.
+- `claim_check` keeps one `blocked.json` row per video id and does not unschedule a video that is already recorded there.
+- `next_name` reserves the name with an exclusive create, so two makes do not share it.
 
 ## Left to a person
 
-Whether a Short is worth posting, the titles and descriptions the owner writes, phone verification, the YouTube password, and whether a Content ID block is real (the check only sees the API flags it is given). `docs/HOW-IT-LEARNS.md` already says small samples lie; the floor is checked, the judgment is not. One daily process is the way the launchd/cron docs run the job; overlapping posts are measured and reported, not papered over.
+Whether a Short is worth posting, the titles and descriptions the owner writes, phone verification, the YouTube password, and whether a Content ID block is real (the check only sees the API flags it is given). `docs/HOW-IT-LEARNS.md` already says small samples lie; the floor is checked, the judgment is not.

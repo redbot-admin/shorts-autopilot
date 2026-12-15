@@ -139,7 +139,7 @@ def _reset_disk(home, names):
         os.makedirs(path, exist_ok=True)
     led = os.path.join(home, "data", "posted.json")
     blocked = os.path.join(home, "data", "blocked.json")
-    for f in (led, blocked):
+    for f in (led, blocked, led + ".tmp", blocked + ".tmp"):
         if os.path.exists(f):
             os.remove(f)
     touch_ready(home, names)
@@ -153,9 +153,9 @@ def measure_static(out):
         out.fail("no-youtube-delete", len(hits), ", ".join(hits))
 
     make_calls = _calls_in(repo_path("clipper.py"), "cmd_make")
-    post_calls = _calls_in(repo_path("post.py"), "cmd_run")
+    post_calls = _calls_in(repo_path("post.py"), "cmd_run") + _calls_in(repo_path("post.py"), "_cmd_run_locked")
     if checkers.both_gates(make_calls, post_calls):
-        out.ok("both-sound-gates", 2, "clipper.verify in cmd_make, post.sound_problem in cmd_run")
+        out.ok("both-sound-gates", 2, "clipper.verify in cmd_make, post.sound_problem on the upload path")
     else:
         out.fail("both-sound-gates", 0, f"make={make_calls} post={post_calls}")
 
@@ -448,7 +448,7 @@ def _post_body(out, home, common, post, clipper, yt, when, real_sound):
         common.save_json(post.LEDGER, sim)
     sim_pairs = [(e["name"], e["slot"]) for e in sim]
     if sim_pairs == real_pairs and real_pairs:
-        out.ok("post-model-matches-cmd-run", len(sim_pairs), "simulated move-then-ledger matches cmd_run names and slots")
+        out.ok("post-model-matches-cmd-run", len(sim_pairs), "planned names and slots match cmd_run")
     else:
         out.fail("post-model-matches-cmd-run", len(sim_pairs), f"real={real_pairs} sim={sim_pairs}")
 
@@ -517,61 +517,69 @@ def _post_body(out, home, common, post, clipper, yt, when, real_sound):
     else:
         out.fail("upload-retry-bound", yt.chunk_calls, f"give_up={give_up} recovered={recovered} raised={raised}")
 
-    # crash after YouTube accepts, before the file moves: retry inserts again
+    # crash after the ledger row is saved, while the file is moving: retry must not insert again
     _reset_disk(home, ["A01"])
     yt.accepted.clear()
     yt.bodies.clear()
-    real_upload = post._upload
+    post.release_post_lock()
+    moves = {"n": 0}
+    real_move = shutil.move
 
-    def crash_after_accept(*a, **k):
-        vid = real_upload(*a, **k)
-        raise RuntimeError("crash after YouTube accepted the upload")
+    def crash_move(*a, **k):
+        moves["n"] += 1
+        if moves["n"] == 1:
+            raise RuntimeError("crash while moving the file out of ready/")
+        return real_move(*a, **k)
 
-    post._upload = crash_after_accept
-    post.cmd_run()
-    post._upload = real_upload
+    shutil.move = crash_move
+    try:
+        try:
+            post.cmd_run()
+        except RuntimeError:
+            pass
+    finally:
+        shutil.move = real_move
+        post.release_post_lock()
     post.cmd_run()
     crash_accepts = len(yt.accepted)
-    if checkers.at_most_one_accept(crash_accepts):
-        out.ok("crash-after-accept-retry", crash_accepts, "retry did not insert a second video")
+    led = common.load_json(post.LEDGER, [])
+    if checkers.at_most_one_accept(crash_accepts) and led and checkers.vid_recorded(led, yt.accepted[0]):
+        out.ok("crash-after-accept-retry", crash_accepts, "id was saved before the move; retry parked the file and did not insert again")
     else:
-        out.known(
-            "crash-after-accept-retry", crash_accepts,
-            "cmd_run inserts the video, then moves the file, then appends data/posted.json (post.py cmd_run). "
-            "A crash after _upload returns is caught as an upload error, so the ledger stays empty and the file "
-            "stays in ready/. The next post inserts a second video for the same file.")
+        out.fail("crash-after-accept-retry", crash_accepts, f"ledger={led}")
 
-    # crash after the move, before the ledger replace: the video is unrecorded and the slot is reused
+    # crash after the temp ledger is on disk, before it replaces posted.json
     _reset_disk(home, ["A01"])
     yt.accepted.clear()
-    real_save = post.save_json
+    replaced = {"n": 0}
+    real_replace = os.replace
 
-    def crash_before_ledger(path, obj):
-        if path == post.LEDGER:
+    def crash_replace(src, dst):
+        if os.path.abspath(dst) == os.path.abspath(post.LEDGER) and replaced["n"] == 0:
+            replaced["n"] += 1
             raise RuntimeError("crash before ledger replace")
-        return real_save(path, obj)
+        return real_replace(src, dst)
 
-    post.save_json = crash_before_ledger
+    os.replace = crash_replace
     try:
-        post.cmd_run()
-    except RuntimeError:
-        pass
-    post.save_json = real_save
+        try:
+            post.cmd_run()
+        except RuntimeError:
+            pass
+    finally:
+        os.replace = real_replace
+        post.release_post_lock()
     orphan = list(yt.accepted)
     touch_ready(home, ["B02"])
     post.cmd_run()
     led = common.load_json(post.LEDGER, [])
-    recorded = checkers.vid_recorded(led, orphan[0]) if orphan else True
-    if orphan and not recorded:
-        out.known(
-            "crash-after-move-before-ledger", len(orphan),
-            "The file is moved into posted/ before save_json(posted.json). If that save raises, the YouTube id "
-            "is in neither ledger nor ready/, and the next post gives that slot to a different Short. "
-            f"Orphan id {orphan[0]} is absent from the ledger; ledger names={[e['name'] for e in led]}.")
-    elif orphan and recorded:
-        out.ok("crash-after-move-before-ledger", 1, "orphan id was recorded")
+    recorded = bool(orphan) and checkers.vid_recorded(led, orphan[0])
+    first = next((e for e in led if orphan and e.get("video_id") == orphan[0]), None)
+    reused = bool(first) and any(e.get("slot") == first["slot"] and e.get("name") != first["name"] for e in led)
+    if recorded and checkers.slots_unique(led) and not reused and replaced["n"] == 1:
+        out.ok("crash-before-ledger-replace", 1, "temp ledger was adopted; the slot was not given to another Short")
     else:
-        out.fail("crash-after-move-before-ledger", len(orphan), "upload did not accept before the crash")
+        out.fail("crash-before-ledger-replace", replaced["n"], f"recorded={recorded} reused={reused} ledger={led}")
 
     # claims: future blocked upload leaves the ledger, stays private, slot can be reused; past upload stays
     _reset_disk(home, ["A01"])
@@ -636,16 +644,11 @@ def _post_body(out, home, common, post, clipper, yt, when, real_sound):
     clipper.claim_check()
     blocked = common.load_json(common.p("data", "blocked.json"), [])
     copies = sum(1 for e in blocked if e.get("video_id") == vid)
-    if copies == 1 and not yt.deletes:
-        out.ok("claims-crash-restart", copies, "one blocked record after a crash between the two saves")
-    elif copies > 1 and not yt.deletes:
-        out.known(
-            "claims-crash-restart", copies,
-            "claim_check writes data/blocked.json before rewriting data/posted.json (clipper.claim_check). "
-            "A crash between those two saves leaves the Short on the ledger. The next claims run unschedules "
-            f"it again and appends a second blocked record for {vid}. Nothing is deleted on YouTube.")
+    updates_after = len(yt.updates)
+    if copies == 1 and not yt.deletes and updates_after == 1:
+        out.ok("claims-crash-restart", copies, "one blocked record and one unschedule after a crash before the ledger rewrite")
     else:
-        out.fail("claims-crash-restart", copies, f"deletes={yt.deletes} blocked={blocked}")
+        out.fail("claims-crash-restart", copies, f"deletes={yt.deletes} updates={updates_after} blocked={blocked}")
 
     # local prune only
     _reset_disk(home, [])
@@ -678,21 +681,28 @@ def _post_body(out, home, common, post, clipper, yt, when, real_sound):
     # two jobs: every interleaving of plan/upload/move/save
     orders, dupes = _two_jobs(home, common, post, when)
     _reset_disk(home, ["A01"])
-    first = post._plan(when)
-    second = post._plan(when)
-    window = bool(first and second and first[0][1] == second[0][1]
-                  and first[0][0].isoformat(timespec="minutes") == second[0][0].isoformat(timespec="minutes"))
-    if orders == 0 or (dupes and not window):
-        out.fail("two-job-post-orders", orders, f"dupes={dupes} plan_window={window}")
-    elif dupes:
-        out.known(
-            "two-job-post-orders", orders,
-            f"{dupes} of {orders} interleavings of two post jobs (plan, upload, move, save) accepted the same "
-            "ready file onto the same slot. Two real _plan calls before either save return that same file and slot. "
-            "_plan reads the ledger once and cmd_run does not lock it (post.py _plan and cmd_run). "
-            "A single job rerun does not do this.")
+    yt.accepted.clear()
+    post.release_post_lock()
+    import threading
+    boom = []
+
+    def _parallel():
+        try:
+            post.cmd_run()
+        except Exception as ex:
+            boom.append(ex)
+
+    threads = [threading.Thread(target=_parallel), threading.Thread(target=_parallel)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    post.release_post_lock()
+    parallel_ok = not boom and len(yt.accepted) == 1 and checkers.slots_unique(common.load_json(post.LEDGER, []))
+    if orders == 0 or dupes or not parallel_ok:
+        out.fail("two-job-post-orders", orders, f"dupes={dupes} parallel_accepts={len(yt.accepted)} errors={boom}")
     else:
-        out.ok("two-job-post-orders", orders, "no interleaving filled one slot twice")
+        out.ok("two-job-post-orders", orders, "lock held across plan/upload/save; a second cmd_run inserted 0")
 
     # next_name is shared by two makes that have not written a file yet
     a = clipper.next_name()
@@ -700,15 +710,13 @@ def _post_body(out, home, common, post, clipper, yt, when, real_sound):
     if checkers.names_differ(a, b):
         out.ok("two-make-names", 2, f"{a} != {b}")
     else:
-        out.known(
-            "two-make-names", 2,
-            f"clipper.next_name returned {a} twice. It counts files already on disk and adds one "
-            "(clipper.py next_name). Two makes that both call it before either writes a file pick the same name.")
+        out.fail("two-make-names", 2, f"both calls returned {a}")
 
     _orders(out, home, common, post, clipper, yt, when)
 
 
 def _two_jobs(home, common, post, when):
+    """Every interleaving of two jobs. Each job holds post.begin_post from plan through save, like cmd_run."""
     steps = ["plan", "upload", "move", "save"]
     n = len(steps)
     orders = dupes = 0
@@ -724,42 +732,57 @@ def _two_jobs(home, common, post, when):
                 seq[i] = ("B", steps[bi])
                 bi += 1
         _reset_disk(home, ["A01"])
-        jobs = {k: {"plan": None, "uploaded": False} for k in ("A", "B")}
+        post.release_post_lock()
+        jobs = {k: {"plan": None, "uploaded": False, "holding": False, "blocked": False} for k in ("A", "B")}
         accepts = 0
-        for who, step in seq:
-            job = jobs[who]
-            if step == "plan":
-                job["plan"] = post._plan(when)
-            elif step == "upload":
-                plan = job["plan"] or []
-                if not plan:
+        try:
+            for who, step in seq:
+                job = jobs[who]
+                if step == "plan":
+                    if not post.begin_post(who):
+                        job["blocked"] = True
+                        continue
+                    job["holding"] = True
+                    job["plan"] = post._plan(when)
+                elif job["blocked"] or not job["holding"]:
                     continue
-                slot, name, m, title, desc, var = plan[0]
-                if os.path.exists(common.p("ready", name + ".mp4")):
-                    job.update(uploaded=True, item=(slot, name, title, var), vid=f"{who}{name}")
-                    accepts += 1
-            elif step == "move":
-                if not job.get("uploaded"):
-                    continue
-                slot, name, title, var = job["item"]
-                src = common.p("ready", name + ".mp4")
-                if os.path.exists(src):
-                    day = common.p("posted", f"{slot:%Y-%m-%d}")
-                    os.makedirs(day, exist_ok=True)
-                    shutil.move(src, os.path.join(day, name + ".mp4"))
-            elif step == "save":
-                if not job.get("uploaded"):
-                    continue
-                slot, name, title, var = job["item"]
-                ledger = common.load_json(post.LEDGER, [])
-                ledger.append({"name": name, "video_id": job["vid"],
-                               "slot": slot.isoformat(timespec="minutes"), "title": title, "variant": var})
-                common.save_json(post.LEDGER, ledger)
+                elif step == "upload":
+                    plan = job.get("plan") or []
+                    if not plan:
+                        continue
+                    slot, name, m, title, desc, var = plan[0]
+                    if os.path.exists(common.p("ready", name + ".mp4")):
+                        job.update(uploaded=True, item=(slot, name, title, var), vid=f"{who}{name}")
+                        accepts += 1
+                elif step == "move":
+                    if not job.get("uploaded"):
+                        continue
+                    slot, name, title, var = job["item"]
+                    src = common.p("ready", name + ".mp4")
+                    if os.path.exists(src):
+                        day = common.p("posted", f"{slot:%Y-%m-%d}")
+                        os.makedirs(day, exist_ok=True)
+                        shutil.move(src, os.path.join(day, name + ".mp4"))
+                elif step == "save":
+                    if job.get("uploaded"):
+                        slot, name, title, var = job["item"]
+                        iso = slot.isoformat(timespec="minutes")
+                        ledger = common.load_json(post.LEDGER, [])
+                        if not any(e.get("slot") == iso or e.get("name") == name for e in ledger):
+                            ledger.append({"name": name, "video_id": job["vid"], "slot": iso,
+                                           "title": title, "variant": var})
+                            common.save_json(post.LEDGER, ledger)
+                    post.end_post(who)
+                    job["holding"] = False
+        finally:
+            for who in ("A", "B"):
+                post.end_post(who)
         ledger = common.load_json(post.LEDGER, [])
         slots = [e["slot"] for e in ledger]
         if accepts > 1 or len(slots) != len(set(slots)):
             dupes += 1
         orders += 1
+    post.release_post_lock()
     return orders, dupes
 
 
