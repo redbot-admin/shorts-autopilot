@@ -22,6 +22,8 @@ jobs:
         run: python -m compileall -q .
       - name: tests (no network, no YouTube)
         run: python -m pytest -q tests/
+      - name: verify with math
+        run: python -m checks
       - name: dashboard JavaScript parses
         run: node --check web/site/app.js
       # Scan the whole history with the gitleaks CLI. gitleaks-action@v2 scans the push's

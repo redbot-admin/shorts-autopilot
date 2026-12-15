@@ -48,3 +48,7 @@ When the owner says something like "a channel of my skateboarding clips, 2 a day
 - Run `python -m pytest -q tests/` and `python -m compileall -q .` before every commit.
 - Plain sentences in log lines: what happened and what happens next.
 - Config over code: a new behaviour gets a config key with a `_note`, off by default if it changes what posts.
+
+## Standing rules
+
+Andrew's standing rules live in the private repo redbot-admin/andrew-brain. Read it before working. Run the verify-with-math checks (`python -m checks`) on every review and every test run, and add an invariant + planted-bug test for any new critical flow.
